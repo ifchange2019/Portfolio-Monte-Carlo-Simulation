@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ETF 投資組合蒙地卡羅模擬器</title>
+    <!-- 引入 Chart.js -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f4f7f6; color: #333; line-height: 1.6; padding: 20px; }
+        .container { max-width: 900px; margin: 0 auto; background: #fff; padding: 30px; border-radius: 10px; box-shadow: 0 4px 6px rgba(0,0,0,0.1 ); }
+        h1 { text-align: center; color: #2c3e50; margin-bottom: 5px; }
+        .disclaimer { text-align: center; color: #7f8c8d; font-size: 14px; margin-bottom: 25px; font-style: italic; }
+        .form-group { margin-bottom: 15px; }
+        label { display: block; font-weight: bold; margin-bottom: 5px; }
+        input[type="number"], select { width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 5px; box-sizing: border-box; }
+        .asset-row { display: flex; gap: 10px; margin-bottom: 10px; align-items: center; }
+        .asset-row select { flex: 3; }
+        .asset-row input { flex: 1; }
+        .asset-row button { flex: 0.5; background: #e74c3c; color: white; border: none; border-radius: 5px; cursor: pointer; }
+        .btn-add { background: #3498db; color: white; padding: 10px 15px; border: none; border-radius: 5px; cursor: pointer; margin-bottom: 20px; }
+        .btn-run { background: #2ecc71; color: white; padding: 15px; border: none; border-radius: 5px; cursor: pointer; width: 100%; font-size: 18px; font-weight: bold; }
+        .btn-run:hover { background: #27ae60; }
+        .results { margin-top: 30px; padding: 20px; background: #ecf0f1; border-radius: 5px; display: none; }
+        .results h2 { margin-top: 0; }
+        .result-item { font-size: 18px; margin-bottom: 10px; display: flex; justify-content: space-between; border-bottom: 1px solid #bdc3c7; padding-bottom: 5px; }
+        .error { color: #e74c3c; font-weight: bold; margin-bottom: 15px; display: none; }
+        .chart-container { margin-top: 20px; position: relative; height: 400px; width: 100%; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>ETF 投資組合模擬器</h1>
+    <div class="disclaimer">註：基於歷史資料統計 10/01/2010 ~ 07/31/2026，不保證未來實際報酬。</div>
+    
+    <div class="form-group">
+        <label>每年投資金額 ($)</label>
+        <input type="number" id="annualContribution" value="10000" min="0">
+    </div>
+    
+    <div class="form-group">
+        <label>投資年限 (年)</label>
+        <input type="number" id="years" value="20" min="1" max="50">
+    </div>
+
+    <div class="form-group">
+        <label>再平衡策略</label>
+        <select id="rebalance">
+            <option value="true">每年再平衡 (維持固定比例)</option>
+            <option value="false">不做再平衡 (放任比例飄移)</option>
+        </select>
+    </div>
+
+    <hr>
+    <h3>投資組合設定 (總和需為 100%)</h3>
+    <div id="assets-container">
+        <!-- 動態新增的資產列會放在這裡 -->
+    </div>
+    <button class="btn-add" onclick="addAssetRow()">+ 新增 ETF</button>
+    
+    <div id="error-msg" class="error"></div>
+    
+    <button class="btn-run" onclick="runSimulation()">執行 10,000 次模擬</button>
+
+    <div id="results" class="results">
+        <h2>模擬結果 (20年後總資產)</h2>
+        <div class="result-item"><span>平均預期結果 (Mean):</span> <strong id="res-mean"></strong></div>
+        <div class="result-item"><span>最高 5% (樂觀情境):</span> <strong id="res-best"></strong></div>
+        <div class="result-item"><span>最差 5% (悲觀情境):</span> <strong id="res-worst"></strong></div>
+        <div class="result-item"><span>平均年化報酬率 (IRR):</span> <strong id="res-irr"></strong></div>
+        
+        <!-- 直方圖容器 -->
+        <div class="chart-container">
+            <canvas id="resultChart"></canvas>
+        </div>
+    </div>
+</div>
+
+<script>
+    // 加入全名 (name) 的 ETF 資料
+    const etfData = {
+        'VT':  { name: 'Vanguard Total World Stock ETF', mean: 0.1068, std: 0.1433, index: 0 },
+        'VOO': { name: 'Vanguard S&P 500 ETF', mean: 0.1467, std: 0.1409, index: 1 },
+        'QQQ': { name: 'Invesco QQQ Trust', mean: 0.1917, std: 0.1727, index: 2 },
+        'BND': { name: 'Vanguard Total Bond Market ETF', mean: 0.0212, std: 0.0448, index: 3 },
+        'TLT': { name: 'iShares 20+ Year Treasury Bond ETF', mean: 0.0132, std: 0.1350, index: 4 },
+        'HYG': { name: 'iShares iBoxx $ High Yield Corp Bd ETF', mean: 0.0502, std: 0.0732, index: 5 }
+    };
+
+    const corrMatrixFull = [
+        [1.00, 0.96, 0.86, 0.34, -0.05, 0.82],
+        [0.96, 1.00, 0.91, 0.31, -0.03, 0.78],
+        [0.86, 0.91, 1.00, 0.35, 0.06, 0.66],
+        [0.34, 0.31, 0.35, 1.00, 0.84, 0.49],
+        [-0.05, -0.03, 0.06, 0.84, 1.00, 0.09],
+        [0.82, 0.78, 0.66, 0.49, 0.09, 1.00]
+    ];
+
+    let chartInstance = null; // 用來儲存圖表實例，以便重新執行時銷毀舊圖
+
+    window.onload = () => {
+        addAssetRow('VT', 60);
+        addAssetRow('BND', 40);
+    };
+
+    function addAssetRow(defaultTicker = 'VT', defaultWeight = 0) {
+        const container = document.getElementById('assets-container');
+        if (container.children.length >= 6) {
+            alert("最多只能選擇 6 檔 ETF");
+            return;
+        }
+        const row = document.createElement('div');
+        row.className = 'asset-row';
+        
+        let selectHTML = `<select class="ticker-select">`;
+        for (let ticker in etfData) {
+            // 下拉選單顯示 Ticker + Name
+            const displayName = `${ticker} - ${etfData[ticker].name}`;
+            selectHTML += `<option value="${ticker}" ${ticker === defaultTicker ? 'selected' : ''}>${displayName}</option>`;
+        }
+        selectHTML += `</select>`;
+        
+        row.innerHTML = `
+            ${selectHTML}
+            <input type="number" class="weight-input" placeholder="比例 (%)" value="${defaultWeight}" min="0" max="100">
+            <button onclick="this.parentElement.remove()">X</button>
+        `;
+        container.appendChild(row);
+    }
+
+    function randomNormal() {
+        let u = 0, v = 0;
+        while(u === 0) u = Math.random();
+        while(v === 0) v = Math.random();
+        return Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
+    }
+
+    function cholesky(matrix) {
+        const n = matrix.length;
+        let L = Array(n).fill(0).map(() => Array(n).fill(0));
+        for (let i = 0; i < n; i++) {
+            for (let j = 0; j <= i; j++) {
+                let sum = 0;
+                for (let k = 0; k < j; k++) {
+                    sum += L[i][k] * L[j][k];
+                }
+                if (i === j) {
+                    L[i][j] = Math.sqrt(Math.max(matrix[i][i] - sum, 0));
+                } else {
+                    L[i][j] = (1.0 / L[j][j] * (matrix[i][j] - sum));
+                }
+            }
+        }
+        return L;
+    }
+
+    function runSimulation() {
+        const errorMsg = document.getElementById('error-msg');
+        errorMsg.style.display = 'none';
+
+        const annualContribution = parseFloat(document.getElementById('annualContribution').value);
+        const years = parseInt(document.getElementById('years').value);
+        const doRebalance = document.getElementById('rebalance').value === 'true';
+        
+        const rows = document.querySelectorAll('.asset-row');
+        let selectedAssets = [];
+        let totalWeight = 0;
+
+        rows.forEach(row => {
+            const ticker = row.querySelector('.ticker-select').value;
+            const weight = parseFloat(row.querySelector('.weight-input').value) / 100;
+            if (weight > 0) {
+                selectedAssets.push({ ticker, weight });
+                totalWeight += weight;
+            }
+        });
+
+        if (Math.abs(totalWeight - 1.0) > 0.001) {
+            errorMsg.innerText = `錯誤：投資比例總和必須為 100% (目前為 ${(totalWeight*100).toFixed(1)}%)`;
+            errorMsg.style.display = 'block';
+            return;
+        }
+
+        const n = selectedAssets.length;
+        let subCorrMatrix = Array(n).fill(0).map(() => Array(n).fill(0));
+        for (let i = 0; i < n; i++) {
+            for (let j = 0; j < n; j++) {
+                const idx1 = etfData[selectedAssets[i].ticker].index;
+                const idx2 = etfData[selectedAssets[j].ticker].index;
+                subCorrMatrix[i][j] = corrMatrixFull[idx1][idx2];
+            }
+        }
+        const L = cholesky(subCorrMatrix);
+
+        const iterations = 10000;
+        let finalPortfolios = new Float64Array(iterations);
+
+        for (let iter = 0; iter < iterations; iter++) {
+            let assetValues = new Float64Array(n);
+            
+            for (let y = 0; y < years; y++) {
+                for (let i = 0; i < n; i++) {
+                    assetValues[i] += annualContribution * selectedAssets[i].weight;
+                }
+
+                let Z = Array(n).fill(0).map(() => randomNormal());
+                let X = Array(n).fill(0);
+                for (let i = 0; i < n; i++) {
+                    for (let j = 0; j <= i; j++) {
+                        X[i] += L[i][j] * Z[j];
+                    }
+                }
+
+                let totalValue = 0;
+                for (let i = 0; i < n; i++) {
+                    const stats = etfData[selectedAssets[i].ticker];
+                    const returnRate = stats.mean + (stats.std * X[i]);
+                    assetValues[i] = assetValues[i] * (1 + returnRate);
+                    if (assetValues[i] < 0) assetValues[i] = 0; 
+                    totalValue += assetValues[i];
+                }
+
+                if (doRebalance && y < years - 1) {
+                    for (let i = 0; i < n; i++) {
+                        assetValues[i] = totalValue * selectedAssets[i].weight;
+                    }
+                }
+            }
+            
+            let finalSum = 0;
+            for (let i = 0; i < n; i++) finalSum += assetValues[i];
+            finalPortfolios[iter] = finalSum;
+        }
+
+        finalPortfolios.sort();
+        
+        const meanValue = finalPortfolios.reduce((a, b) => a + b, 0) / iterations;
+        const worst5Value = finalPortfolios[Math.floor(iterations * 0.05)];
+        const best5Value = finalPortfolios[Math.floor(iterations * 0.95)];
+
+        let cagr = 0;
+        if (annualContribution > 0) {
+            let low = -0.99, high = 1.0, guess = 0;
+            for(let i=0; i<50; i++) {
+                guess = (low + high) / 2;
+                let fv = 0;
+                for(let y=1; y<=years; y++) fv += annualContribution * Math.pow(1+guess, y);
+                if (fv > meanValue) high = guess;
+                else low = guess;
+            }
+            cagr = guess;
+        }
+
+        const formatCurrency = (num) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(num);
+        
+        document.getElementById('res-mean').innerText = formatCurrency(meanValue);
+        document.getElementById('res-worst').innerText = formatCurrency(worst5Value);
+        document.getElementById('res-best').innerText = formatCurrency(best5Value);
+        document.getElementById('res-irr').innerText = (cagr * 100).toFixed(2) + '%';
+        
+        document.getElementById('results').style.display = 'block';
+
+        // 繪製直方圖
+        drawHistogram(finalPortfolios, worst5Value, best5Value);
+    }
+
+    function drawHistogram(data, worst5, best5) {
+        const ctx = document.getElementById('resultChart').getContext('2d');
+        
+        // 如果已經有圖表，先銷毀它以免重疊
+        if (chartInstance) {
+            chartInstance.destroy();
+        }
+
+        // 將 10,000 筆資料分組 (Binning)，切成 50 個區間
+        const numBins = 50;
+        // 為了避免極端值拉壞圖表比例，我們取 1% 到 99% 的範圍來畫圖
+        const minVal = data[Math.floor(data.length * 0.01)];
+        const maxVal = data[Math.floor(data.length * 0.99)];
+        const binWidth = (maxVal - minVal) / numBins;
+        
+        let bins = Array(numBins).fill(0);
+        let labels = Array(numBins).fill('');
+
+        // 計算每個區間的頻率
+        for (let i = 0; i < data.length; i++) {
+            const val = data[i];
+            if (val >= minVal && val <= maxVal) {
+                let binIndex = Math.floor((val - minVal) / binWidth);
+                if (binIndex >= numBins) binIndex = numBins - 1;
+                bins[binIndex]++;
+            }
+        }
+
+        // 產生 X 軸標籤 (簡化顯示，例如 1.5M)
+        for (let i = 0; i < numBins; i++) {
+            const binStart = minVal + (i * binWidth);
+            labels[i] = '$' + (binStart / 1000000).toFixed(1) + 'M';
+        }
+
+        // 設定圖表顏色：最差 5% 標紅色，最高 5% 標綠色，中間標藍色
+        const backgroundColors = labels.map((_, i) => {
+            const binCenter = minVal + (i + 0.5) * binWidth;
+            if (binCenter <= worst5) return 'rgba(231, 76, 60, 0.7)'; // 紅色
+            if (binCenter >= best5) return 'rgba(46, 204, 113, 0.7)'; // 綠色
+            return 'rgba(52, 152, 219, 0.7)'; // 藍色
+        });
+
+        chartInstance = new Chart(ctx, {
+            type: 'bar',
+            data: {
+                labels: labels,
+                datasets: [{
+                    label: '模擬次數 (共 10,000 次)',
+                    data: bins,
+                    backgroundColor: backgroundColors,
+                    borderColor: backgroundColors.map(c => c.replace('0.7', '1')),
+                    borderWidth: 1
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: { display: false },
+                    tooltip: {
+                        callbacks: {
+                            title: (context) => `資產區間: ${context[0].label}`
+                        }
+                    }
+                },
+                scales: {
+                    y: {
+                        beginAtZero: true,
+                        title: { display: true, text: '發生次數' }
+                    },
+                    x: {
+                        title: { display: true, text: '最終總資產 (百萬)' },
+                        ticks: { maxTicksLimit: 10 } // 避免 X 軸標籤太擠
+                    }
+                }
+            }
+        });
+    }
+</script>
+
+</body>
+</html>
